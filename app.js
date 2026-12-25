@@ -218,7 +218,7 @@ TABS.grid = () => {
   if (!hs.length) return o + '<p class="mute">Add a habit on the Today tab and it shows up here.</p>';
   o += `<div class="gridwrap"><div class="gt ${week ? '' : 'month'}" style="grid-template-columns:${week ? 'minmax(112px,31%) repeat(7,1fr)' : `116px repeat(${days.length},40px)`}">`;
   o += `<div class="gn"></div>` + days.map(d => `<div class="gh${d === t ? ' now' : ''}"><b>${dd(d)}</b>${week ? D3[L.dow(d)] : D3[L.dow(d)].slice(0, 2)}</div>`).join('');
-  for (const h of hs) o += `<button class="gn c${h.color}" data-a="habit" data-h="${h.id}"><i></i><span>${esc(h.name)}</span></button>` + cells(h, days, {});
+  for (const h of hs) o += `<button class="gn c${h.color}" data-a="habit" data-h="${h.id}"><i></i><span>${esc(h.name)}${L.isPaused(h, t) ? '<small>Paused</small>' : ''}</span></button>` + cells(h, days, {});
   o += `<div class="gn gf">Day total</div>` + days.map(d => { const i = L.dayInfo(st, d); return `<div class="gf${d === t ? ' now' : ''}">${d > t || !i.total ? '' : week ? i.done + '/' + i.total : Math.round(i.frac * 100)}</div>`; }).join('') + '</div></div>';
   o += `<p class="mute small" style="margin-top:12px">Tap to tick. Hold for rest day, small version, a number or a note.</p><div class="btns"><button class="btn" data-a="new">Add habit</button><button class="btn alt" data-a="arrange">Edit or delete habits</button></div>`;
   return o;
@@ -456,7 +456,7 @@ const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 
 // ---------- sheets and toast ----------
 let sheetOpen = false, sheetFrom = null, sheetSel = '';
 function sheet(html) {
-  if (!$('#toast button')) $('#toast').style.display = 'none';
+  if (!sheetOpen || !$('#toast button')) $('#toast').style.display = 'none';
   if (!sheetOpen) { sheetFrom = document.activeElement; sheetSel = sheetFrom ? focusSel(sheetFrom) : ''; }
   $('#sheet').innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="shd" tabindex="-1">${html.replace('<h2>', '<h2 id="shd">')}</div>`;
   $('#shade').style.display = 'block'; $('#app').inert = true; sheetOpen = true; guard(); $('.sheet').focus({ preventScroll: true });
@@ -678,8 +678,8 @@ const A = {
   review: reviewSheet, rSave() { const w = V.rw || L.weekStart(st, T()), r = { good: $('#rGood').value.trim(), hard: $('#rHard').value.trim(), next: $('#rNext').value.trim() }; if (r.good || r.hard || r.next) st.reviews[w] = r; else delete st.reviews[w]; if (r.next) { st.settings.change = r.next; st.settings.changeWeek = w; } else if (st.settings.changeWeek === w) st.settings.change = ''; closeSheet(); V.rDraft = null; commit(); toast('Review saved'); },
   snooze(e) { const sn = st.settings.snooze, w = L.add(T(), 7); sn[e.v] = w; if (e.h) sn['h:' + e.h] = w; for (const k in sn) if (sn[k] <= T()) delete sn[k]; commit(); toast('Hidden for a week'); const n = $('.wrap [data-a=snooze]') || $('.wrap h2'); if (n) { if (n.tagName === 'H2') n.tabIndex = -1; n.focus({ preventScroll: true }); } },
   restart() { st.settings.ydayHidden = T(); commit(); toast('Fresh start. Today counts.'); },
-  away(e) { const t = T(), ids = active().map(h => h.id), hit = d => st.log[d] && ids.some(k => st.log[d][k] !== undefined); let from = L.add(t, -1); while (from > L.add(t, -400) && !hit(L.add(from, -1)) && active().some(h => h.created < from)) from = L.add(from, -1);
-    for (const h of active()) if (h.created < t && !L.isPaused(h, L.add(t, -1))) { h.pauses.push({ from: from < h.created ? h.created : from, to: t }); h.pauses = h.pauses.filter(p => !p.to || p.from < p.to); } st.settings.ydayHidden = t; commit(); toast('Marked as time off. Those days do not count.'); },
+  away(e) { keepUndo(); const t = T(), ids = active().map(h => h.id), hit = d => st.log[d] && ids.some(k => st.log[d][k] !== undefined); let from = L.add(t, -1); while (from > L.add(t, -400) && !hit(L.add(from, -1)) && active().some(h => h.created < from)) from = L.add(from, -1);
+    for (const h of active()) if (h.created < t && !L.isPaused(h, L.add(t, -1))) { h.pauses.push({ from: from < h.created ? h.created : from, to: t }); h.pauses = h.pauses.filter(p => !p.to || p.from < p.to); } st.settings.ydayHidden = t; commit(); toast('Marked as time off. Those days do not count.', true); },
   hideYday() { st.settings.ydayHidden = T(); commit(); },
   openOnly() { st.settings.openOnly = !st.settings.openOnly; commit(); },
   addTodoTom() { const v = $('#todoIn').value.trim(); if (!v) { toast('Type the task first'); return $('#todoIn').focus(); } st.todos.push({ id: L.uid(), text: v, due: L.add(T(), 1), done: '' }); commit(); $('#todoIn').value = ''; toast('Added for tomorrow'); },

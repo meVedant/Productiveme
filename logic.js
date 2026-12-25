@@ -3,8 +3,10 @@
   'use strict';
   const DAY = 864e5;
   const pad = n => String(n).padStart(2, '0');
-  const dn = s => Math.round(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY);
-  const ds = n => new Date(n * DAY).toISOString().slice(0, 10);
+  // The same few thousand dates are asked for again and again, so remember them. Keeps a tick quick after years of use.
+  const once = f => { const m = new Map(); return x => { let y = m.get(x); if (y === undefined) { y = f(x); if (m.size > 20000) m.clear(); m.set(x, y); } return y; }; };
+  const dn = once(s => Math.round(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY));
+  const ds = once(n => new Date(n * DAY).toISOString().slice(0, 10));
   const add = (s, n) => ds(dn(s) + n);
   const diff = (a, b) => dn(b) - dn(a);
   const dow = s => (dn(s) + 4) % 7; // 0 = Sunday

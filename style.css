@@ -231,3 +231,6 @@ form[data-f=addTodo]{flex-wrap:wrap}#todoIn{flex:1 1 9em;min-width:0}form[data-f
 .scale{grid-template-columns:repeat(auto-fit,minmax(max(56px,4.6em),1fr))}
 @media (max-width:350px){.cell .dot{width:28px;height:28px}.lk{height:28px;margin-top:-14px}}
 @media (max-height:500px){.savebar{position:static}}
+.gn small{display:block;font-size:13px;font-weight:400;color:var(--mute)}
+/* A message never covers the Save button */
+#app:has(.savebar)~#toast{bottom:calc(156px + env(safe-area-inset-bottom))}
