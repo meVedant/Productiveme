@@ -22,9 +22,10 @@
   const weekStart = (st, d) => add(d, -((dow(d) - st.settings.weekStart + 7) % 7));
 
   const isUnit = h => h.type === 'count' || h.type === 'time';
-  const target = h => isUnit(h) ? Math.max(0.01, h.target) : 1;
+  // A changed target counts from that day. Older days keep the target they had.
+  const target = (h, d) => { if (!isUnit(h)) return 1; const p = d && (h.past || []).find(x => d < x.to); return Math.max(0.01, p && p.target || h.target); };
   const value = (st, h, d) => { const r = st.log[d]; return r && r[h.id] !== undefined ? r[h.id] : 0; };
-  const isDone = (st, h, d) => value(st, h, d) >= target(h);
+  const isDone = (st, h, d) => value(st, h, d) >= target(h, d);
   const isWeekly = h => h.sched.kind === 'week';
   // Dated plans: h.past holds older schedules, each used for days before its 'to' date.
   const schedAt = (h, d) => { if (d && h.past && h.past.length) for (const p of h.past) if (d < p.to) return p.sched; return h.sched; };
@@ -45,7 +46,7 @@
   function cell(st, h, d, today) {
     const v = value(st, h, d);
     if (v === REST) return 'rest';
-    if (v >= target(h)) return 'done';
+    if (v >= target(h, d)) return 'done';
     if (!isUnit(h) && v === TINY) return 'tiny';
     if (v > 0) return 'part';
     if (d > today) return 'future';
@@ -55,7 +56,7 @@
   }
   function frac(st, h, d) {
     const v = value(st, h, d);
-    return v <= 0 ? 0 : clamp(v / target(h), 0, 1);
+    return v <= 0 ? 0 : clamp(v / target(h, d), 0, 1);
   }
   function weekCount(st, h, d) {
     const a = weekStart(st, d); let n = 0;
@@ -91,7 +92,7 @@
     }
     for (let n = dn(h.created), e = dn(today); n <= e; n++) {
       const d = ds(n), v = value(st, h, d);
-      if (v >= target(h)) { cur++; best = Math.max(best, cur); continue; }
+      if (v >= target(h, d)) { cur++; best = Math.max(best, cur); continue; }
       if (v === REST || (!isUnit(h) && v === TINY) || !isDue(h, d) || weeklyAt(h, d) || d === today) continue;
       cur = 0;
     }
@@ -112,7 +113,7 @@
         const last = add(weekStart(st, d), 6);
         if (d === last && d < today && !isPaused(h, d) && weekStart(st, d) >= h.created)
           for (let i = weekCount(st, h, d); i < schedAt(h, d).times; i++) hit(0);
-      } else if (v >= target(h)) hit(1);
+      } else if (v >= target(h, d)) hit(1);
       else if (v !== REST && isDue(h, d)) { const x = frac(st, h, d); if (x > 0) hit(x); else if (d !== today) hit(0); }
       out.push({ d, v: s });
     }
@@ -161,6 +162,7 @@
     return { done, due, pct: due ? done / due : null };
   }
   function overall(st, from, to, today) {
+    if (to >= today && !st.habits.some(h => h.created < today)) { const i = dayInfo(st, today); return { done: i.frac * i.total, due: i.total, pct: i.total ? i.frac : null }; }
     let done = 0, due = 0;
     for (const h of st.habits) { const r = rate(st, h, from, to, today); done += r.done; due += r.due; }
     return { done, due, pct: due ? done / due : null };
@@ -192,12 +194,12 @@
   // One tap on a habit. Units go up by one step, everything else flips.
   function tap(st, h, d, minuteOfDay) {
     const v = value(st, h, d);
-    if (v >= target(h)) return setValue(st, h, d, 0);
+    if (v >= target(h, d)) return setValue(st, h, d, 0);
     if (!isUnit(h)) return setValue(st, h, d, 1, minuteOfDay);
     setValue(st, h, d, Math.max(0, v) + (h.step > 0 ? h.step : 1), minuteOfDay);
   }
   function toggleFull(st, h, d, minuteOfDay) {
-    setValue(st, h, d, isDone(st, h, d) ? 0 : target(h), minuteOfDay);
+    setValue(st, h, d, isDone(st, h, d) ? 0 : target(h, d), minuteOfDay);
   }
 
   // ---- points, level, badges ----
@@ -279,6 +281,9 @@
     return { pct: o.pct, prev: p.due >= 5 ? p.pct : null, best: hs.length > 1 ? hs[0] : null, worst: hs.length > 1 && hs[hs.length - 1].r.pct < hs[0].r.pct ? hs[hs.length - 1] : null };
   }
 
+  // How many standard errors apart two shares are. Small gaps and small samples score low.
+  const gapZ = (k1, n1, k0, n0) => { const p = (k1 + k0) / (n1 + n0); return (k1 / n1 - k0 / n0) / Math.sqrt(Math.max(1e-9, p * (1 - p) * (1 / n1 + 1 / n0))); };
+  const meanVar = a => { const m = a.reduce((x, y) => x + y, 0) / a.length; return [m, a.reduce((x, y) => x + (y - m) ** 2, 0) / Math.max(1, a.length - 1)]; };
   function insights(st, today) {
     const out = [];
     const act = st.habits.filter(h => !h.archived && !isPaused(h, today));
@@ -286,29 +291,29 @@
     const days = act.length ? Math.max(...act.map(h => diff(h.created, today))) + 1 : 0;
 
     for (const h of act) {
-      const mr = missRun(st, h, today), doneToday = isDone(st, h, today);
+      const age = diff(h.created, today) + 1, mr = missRun(st, h, today), doneToday = isDone(st, h, today);
+      const small = !isUnit(h) && !isWeekly(h), kept = (h.past || []).length ? diff(h.past[h.past.length - 1].to, today) : age;
       if (mr >= 2 && !doneToday && value(st, h, today) !== TINY && value(st, h, today) !== REST)
-        push(100 + mr, 'fix', `${h.name}: ${mr} misses in a row.`, h.tiny ? `Do the small version today: ${h.tiny}.` : 'Pick a version so small you cannot say no, and do that today.', h.tiny && !isUnit(h) ? { a: 'tiny', label: 'Did the small version', h: h.id } : { a: 'edit', label: 'Set a small version', h: h.id });
+        push(100 + mr, 'fix', `${h.name}: ${mr} misses in a row.`, !small ? 'Log any amount today to get moving again. If the target feels too big, lower it.' : h.tiny ? `Do the small version today: ${h.tiny}.` : 'Pick a version so small you cannot say no, and do that today.', !small ? { a: 'edit', label: 'Change the plan', h: h.id } : h.tiny ? { a: 'tiny', label: 'Did the small version', h: h.id } : { a: 'edit', label: 'Set a small version', h: h.id });
 
       const r14 = rate(st, h, add(today, -13), today, today);
       const r21 = rate(st, h, add(today, -20), today, today);
-      const age = diff(h.created, today) + 1;
-      if (age >= 7 && r14.pct !== null && r14.pct < 0.6 && !h.cue)
+      if (age >= 7 && r14.pct !== null && r14.pct < 0.6 && !h.cue && h.type !== 'quit')
         push(80, 'fix', `${h.name} has no set time or place.`, `You did it ${pc(r14.pct)} of the time lately. Tie it to something you already do every day.`, { a: 'edit', label: 'Add when and where', h: h.id });
-      if (isUnit(h) && age >= 14 && r14.due >= 7 && r14.pct !== null && r14.pct < 0.4)
+      if (isUnit(h) && kept >= 14 && r14.due >= 7 && r14.pct !== null && r14.pct < 0.4)
         push(75, 'fix', `${h.name}: the target may be too high.`, `You reach ${pc(r14.pct)} of it. Try ${round2(Math.max(h.step || 1, h.target / 2))} ${h.unit} for two weeks.`, { a: 'edit', label: 'Change target', h: h.id });
-      if (isUnit(h) && age >= 21 && r21.due >= 10 && r21.pct !== null && r21.pct >= 0.92)
+      if (isUnit(h) && kept >= 21 && r21.due >= 10 && r21.pct !== null && r21.pct >= 0.92)
         push(40, 'up', `${h.name} is getting easy.`, `You hit ${pc(r21.pct)} over 3 weeks. You could go from ${h.target} to ${round2(h.target * 1.2)} ${h.unit}.`, { a: 'edit', label: 'Raise target', h: h.id });
 
       // weak weekday
-      if (age >= 28 && !isWeekly(h)) {
+      if (age >= 42 && !isWeekly(h)) {
         const c = Array.from({ length: 7 }, () => [0, 0]);
-        for (let i = 1; i <= Math.min(age, 84); i++) { const d = add(today, -i); if (d < h.created) break; if (!isDue(h, d) || value(st, h, d) === REST) continue; const w = dow(d); c[w][1]++; c[w][0] += frac(st, h, d); }
+        for (let i = 1; i <= Math.min(age, 98); i++) { const d = add(today, -i); if (d < h.created) break; if (!isDue(h, d) || value(st, h, d) === REST) continue; const w = dow(d); c[w][1]++; c[w][0] += frac(st, h, d); }
         const all = c.reduce((a, x) => [a[0] + x[0], a[1] + x[1]], [0, 0]);
-        const avg = all[1] ? all[0] / all[1] : 0;
         let w = -1, low = 1;
-        c.forEach((x, i) => { if (x[1] >= 4 && x[0] / x[1] < low) { low = x[0] / x[1]; w = i; } });
-        if (w >= 0 && avg - low >= 0.3) push(60, 'fix', `${WD[w]} is the weak day for ${h.name}.`, `${pc(low)} on ${WD[w]}s, ${pc(avg)} overall. Move the time, or take ${WD[w]} off the plan.`, { a: 'edit', label: 'Change days', h: h.id });
+        c.forEach((x, i) => { if (x[1] >= 6 && x[0] / x[1] < low) { low = x[0] / x[1]; w = i; } });
+        const k = w < 0 ? 0 : all[0] - c[w][0], n = w < 0 ? 0 : all[1] - c[w][1], rest = n ? k / n : 0;
+        if (w >= 0 && n >= 12 && rest - low >= 0.3 && gapZ(k, n, c[w][0], c[w][1]) >= 3.4) push(60, 'fix', `${WD[w]} is the weak day for ${h.name}.`, `${pc(low)} on ${WD[w]}s, ${pc(rest)} on other days. Move the time, or take ${WD[w]} off the plan.`, { a: 'edit', label: 'Change days', h: h.id });
       }
       const um = usualMinute(st, h);
       if (um !== null && !h.remind.length) push(45, 'up', `You usually do ${h.name} around ${hhmm(um)}.`, 'A reminder 15 minutes before can protect that slot.', { a: 'remindAt', label: 'Remind me at ' + hhmm(Math.max(0, um - 15)), h: h.id, v: hhmm(Math.max(0, um - 15)) });
@@ -326,25 +331,25 @@
       if (Math.abs(g) >= 10) push(50, g > 0 ? 'up' : 'fix', g > 0 ? `Better than last week.` : `A bit lower than last week.`, `${pc(b.pct)} of your plan done in the 7 days before, ${pc(a.pct)} in the last 7.`, g > 0 ? null : { a: 'review', label: 'Write a weekly review' });
     }
     // pairs, and mood
-    const span = []; for (let i = 0; i < 60; i++) { const d = add(today, -i); if (st.log[d]) span.push(d); }
+    const span = []; for (let i = 1; i < 90; i++) { const d = add(today, -i); if (st.log[d]) span.push(d); }
     let pair = null;
     for (const x of act) for (const y of act) {
-      if (x === y) continue; let n1 = 0, k1 = 0, n0 = 0, k0 = 0;
-      for (const d of span) { if (!isDue(x, d) || !isDue(y, d)) continue; const q = isDone(st, y, d) ? 1 : 0; if (isDone(st, x, d)) { n1++; k1 += q; } else { n0++; k0 += q; } }
-      if (n1 < 10 || n0 < 10) continue; const g = k1 / n1 - k0 / n0;
-      if (g >= 0.35 && (!pair || g > pair.g)) pair = { x, y, g, p1: k1 / n1, p0: k0 / n0 };
+      if (x === y || isWeekly(x) || isWeekly(y)) continue; let n1 = 0, k1 = 0, n0 = 0, k0 = 0;
+      for (const d of span) { if (!isDue(x, d) || !isDue(y, d) || value(st, x, d) === REST || value(st, y, d) === REST) continue; const q = isDone(st, y, d) ? 1 : 0; if (isDone(st, x, d)) { n1++; k1 += q; } else { n0++; k0 += q; } }
+      if (n1 < 14 || n0 < 14) continue; const g = k1 / n1 - k0 / n0;
+      if (g >= 0.35 && gapZ(k1, n1, k0, n0) >= 3.8 && (!pair || g > pair.g)) pair = { x, y, g, p1: k1 / n1, p0: k0 / n0 };
     }
     if (pair) push(35, 'link', `${pair.x.name} and ${pair.y.name} go together.`, `On days with the first, you did the second ${pc(pair.p1)} of the time. Without it, ${pc(pair.p0)}. This is a pattern, not proof. Try doing them back to back.`, null);
     let md = null;
     for (const h of act) {
-      const on = [], off = [];
-      for (const d in st.days) { const m = st.days[d].mood; if (!m || d < h.created) continue; (isDone(st, h, d) ? on : off).push(m); }
-      if (on.length < 8 || off.length < 8) continue;
-      const g = on.reduce((p, q) => p + q, 0) / on.length - off.reduce((p, q) => p + q, 0) / off.length;
-      if (Math.abs(g) >= 0.5 && (!md || Math.abs(g) > Math.abs(md.g))) md = { h, g };
+      if (isWeekly(h)) continue; const on = [], off = [];
+      for (const d in st.days) { const m = st.days[d].mood; if (!m || d === today || !isDue(h, d) || value(st, h, d) === REST) continue; (isDone(st, h, d) ? on : off).push(m); }
+      if (on.length < 14 || off.length < 14) continue;
+      const [a, va] = meanVar(on), [b, vb] = meanVar(off), g = a - b, t = g / Math.sqrt(Math.max(1e-6, va / on.length + vb / off.length));
+      if (Math.abs(g) >= 0.5 && Math.abs(t) >= 3.4 && (!md || Math.abs(g) > Math.abs(md.g))) md = { h, g };
     }
     if (md) push(34, 'link', `Your mood runs ${md.g > 0 ? 'higher' : 'lower'} on ${md.h.name} days.`, `By ${Math.abs(md.g).toFixed(1)} out of 5. This is a pattern, not proof of a cause.`, null);
-    const noTiny = act.filter(h => !h.tiny);
+    const noTiny = act.filter(h => !h.tiny && !isUnit(h) && !isWeekly(h));
     if (act.length && noTiny.length && days <= 14 && !out.some(i => i.action && i.action.h === noTiny[0].id)) push(30, 'up', `Plan ${noTiny[0].name} for bad days.`, 'Pick a two minute version now. It keeps the run alive when you are tired.', { a: 'edit', label: 'Set a small version', h: noTiny[0].id });
     out.forEach(i => { i.h = i.action && i.action.h || ''; i.key = i.kind + ':' + i.text.replace(/\d+/g, '#'); });
     return out.sort((x, y) => y.p - x.p);
@@ -384,9 +389,10 @@
   function habit(o) {
     return Object.assign({ id: uid(), name: 'New habit', color: 0, type: 'check', target: 1, unit: '', step: 1, sched: { kind: 'daily', days: [1, 2, 3, 4, 5], times: 3, every: 2 }, part: 'any', cue: '', tiny: '', why: '', remind: [], created: '2026-12-25', archived: '', pauses: [], past: [] }, o);
   }
+  const DATA_V = 2; // Raise this when the saved data changes shape. Sync then refuses to overwrite newer data.
   function blank() {
     return {
-      app: 'dailygrid', v: 1, rev: 0, updated: 0, habits: [], log: {}, at: {}, notes: {}, days: {}, todos: [], metrics: [], goals: [], reviews: {}, focus: [], timer: null,
+      app: 'dailygrid', v: DATA_V, rev: 0, updated: 0, habits: [], log: {}, at: {}, notes: {}, days: {}, todos: [], metrics: [], goals: [], reviews: {}, focus: [], timer: null,
       settings: { theme: 'auto', weekStart: 0, dayEnd: 0, rests: 2, nudgeOn: true, nudge: '21:00', reviewOn: true, reviewDay: 6, reviewTime: '19:00', game: true, setupHidden: false, lastExport: '', main: [], ydayHidden: '', snooze: {}, change: '', changeWeek: '', openOnly: false }
     };
   }
@@ -405,7 +411,7 @@
       return habit({
         id: hid, name: str(h.name, 60) || 'Habit', color: clamp(Math.floor(num(h.color, 0)), 0, 7), type: ['check', 'count', 'time', 'quit'].includes(h.type) ? h.type : 'check',
         target: Math.max(0.01, num(h.target, 1)), unit: str(h.unit, 20), step: Math.max(0.01, num(h.step, 1)),
-        sched: sch(h.sched), past: arr(h.past).filter(p => p && isD(p.to)).map(p => ({ to: p.to, sched: sch(p.sched) })).sort((a, b) => a.to < b.to ? -1 : 1).slice(-20),
+        sched: sch(h.sched), past: arr(h.past).filter(p => p && isD(p.to)).map(p => Object.assign({ to: p.to, sched: sch(p.sched) }, num(p.target, 0) > 0 ? { target: Math.max(0.01, p.target) } : {})).sort((a, b) => a.to < b.to ? -1 : 1).slice(-20),
         part: ['any', 'morning', 'afternoon', 'evening'].includes(h.part) ? h.part : 'any', cue: str(h.cue), tiny: str(h.tiny), why: str(h.why), remind: arr(h.remind).filter(isT).slice(0, 6),
         created: isD(h.created) ? h.created : todayStr(st), archived: isD(h.archived) ? h.archived : '', pauses: arr(h.pauses).filter(p => p && isD(p.from)).map(p => ({ from: p.from, to: isD(p.to) ? p.to : '' }))
       });
@@ -473,6 +479,6 @@
   const isBlank = s => !s.habits.length && !Object.keys(s.log).length && !s.todos.length && !s.goals.length && !s.metrics.length && !Object.keys(s.days).length;
   const sameData = (x, y) => { const f = s => Object.assign({}, s, { rev: 0, updated: 0 }); return same(f(x), f(y)); };
 
-  const api = { pad, dn, ds, add, diff, dow, round2, clamp, REST, TINY, todayStr, weekStart, isUnit, target, value, isDone, isWeekly, schedAt, weeklyAt, live, emptyRun, weekSummary, isPaused, isDue, cell, frac, weekCount, dayInfo, streak, strengthSeries, strength, rate, overall, restsUsed, setValue, tap, toggleFull, points, insights, missRun, usualMinute, hhmm, csv, report, uid, habit, blank, clean, merge, isBlank, sameData, WD, pc };
+  const api = { DATA_V, pad, dn, ds, add, diff, dow, round2, clamp, REST, TINY, todayStr, weekStart, isUnit, target, value, isDone, isWeekly, schedAt, weeklyAt, live, emptyRun, weekSummary, isPaused, isDue, cell, frac, weekCount, dayInfo, streak, strengthSeries, strength, rate, overall, restsUsed, setValue, tap, toggleFull, points, insights, missRun, usualMinute, hhmm, csv, report, uid, habit, blank, clean, merge, isBlank, sameData, WD, pc };
   if (typeof module !== 'undefined') module.exports = api; else root.L = api;
 })(this);

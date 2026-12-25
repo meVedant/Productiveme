@@ -29,7 +29,7 @@ let lost = false;
 function readRaw() { try { return N ? (N.load() || null) : LS().getItem(KEY); } catch (e) { return null; } }
 function load() {
   const raw = readRaw(); lost = !raw;
-  if (raw) { try { st = L.clean(JSON.parse(raw)); memo = {}; return; } catch (e) { if (N) N.keepBroken(); else try { LS().setItem(KEY + '-broken', raw); } catch (_) {} setTimeout(() => toast('Your data could not be read. Restore a backup from More.'), 400); } }
+  if (raw) { try { st = L.clean(JSON.parse(raw)); memo = {}; return; } catch (e) { if (N) N.keepBroken(); else try { LS().setItem(KEY + '-broken', raw); } catch (_) {} lost = true; setTimeout(() => { if (L.isBlank(st)) toast('Your data could not be read. Restore a backup from More.'); }, 1200); } }
   st = L.seed ? L.seed() : L.blank(); memo = {}; save();
 }
 function save() {
@@ -138,7 +138,7 @@ function hrow(h, d) {
   let sub = '';
   if (L.isWeekly(h)) { const n = L.weekCount(st, h, d); sub = `${n} of ${h.sched.times} this week`; }
   else if (c === 'rest') sub = 'Rest day'; else if (c === 'tiny') sub = 'Small version done';
-  else if (L.isUnit(h)) sub = `${Math.max(0, v)} of ${h.target} ${esc(h.unit)}`;
+  else if (L.isUnit(h)) sub = `${Math.max(0, v)} of ${L.target(h, d)} ${esc(h.unit)}`;
   else if (h.cue) sub = esc(h.cue);
   if (L.isUnit(h) && h.cue && c !== 'rest') sub += '. ' + esc(h.cue);
   return `<div class="row c${h.color}"><button class="tick s-${c === 'miss' || c === 'off' ? 'open' : c}" data-a="tap" data-long="menu" data-h="${h.id}" data-d="${d}" aria-label="${esc(h.name)}, ${SAY[c]}">${dot(h, d, c)}</button>
@@ -391,7 +391,7 @@ PAGES.edit = p => {
   if (!V.more) return o + `<button class="link" style="margin-top:18px" data-a="more">More options: time of day, cue, small version, reminders</button><div class="savebar"><button class="btn wide" data-a="saveHabit">${isNew ? 'Add habit' : 'Save changes'}</button></div>`;
   o += `<div class="f"><span>Part of the day</span><div class="chips">${PARTS.map(x => `<button class="chip" data-a="d" data-k="part" data-v="${x[0]}" aria-pressed="${h.part === x[0]}">${x[1]}</button>`).join('')}</div></div>`;
   o += `<label class="f"><span>When and where</span><input type="text" maxlength="200" data-b="cue" value="${esc(h.cue)}" placeholder="After I make coffee, at my desk"><small>Tie it to something you already do.</small></label>`;
-  o += `<label class="f"><span>Small version for bad days</span><input type="text" maxlength="200" data-b="tiny" value="${esc(h.tiny)}" placeholder="Something that takes two minutes"><small>Doing this keeps your run alive.</small></label><div id="tinyIdea">${tinyChip(h)}</div>`;
+  if (!u && s.kind !== 'week') o += `<label class="f"><span>Small version for bad days</span><input type="text" maxlength="200" data-b="tiny" value="${esc(h.tiny)}" placeholder="Something that takes two minutes"><small>Doing this keeps your run alive.</small></label><div id="tinyIdea">${tinyChip(h)}</div>`;
   o += `<label class="f"><span>Why it matters</span><input type="text" maxlength="200" data-b="why" value="${esc(h.why)}"></label>`;
   o += `<div class="f"><span>Reminders</span>${h.remind.map((r, i) => `<div style="display:flex;gap:8px;margin-bottom:8px"><input type="time" value="${r}" data-b="remind.${i}" aria-label="Reminder ${i + 1}"><button class="ib" data-a="d" data-k="unremind" data-v="${i}" aria-label="Remove reminder ${i + 1}">${ic('x')}</button></div>`).join('')}${h.remind.length < 6 ? '<button class="btn alt" data-a="d" data-k="remind">Add a reminder</button>' : ''}${info.native ? '' : '<small>After saving, open More and add it to Google Calendar. Your phone rings from there.</small>'}</div>`;
   return o + `<div class="savebar"><button class="btn wide" data-a="saveHabit">${isNew ? 'Add habit' : 'Save changes'}</button></div>`;
@@ -415,7 +415,7 @@ PAGES.focus = p => {
 function endTimer(auto) {
   const t = st.timer; if (!t) return;
   const min = Math.round((t.mins ? Math.min(elapsed(), t.mins * 60000) : elapsed()) / 60000), h = H(t.h);
-  const endAt = auto && t.start ? t.start + t.mins * 60000 - t.elapsed : Date.now(), d = L.todayStr(st, endAt);
+  const endAt = auto && t.start ? t.start + t.mins * 60000 - t.elapsed : Date.now(), d = L.todayStr(st, endAt - min * 60000); // a session past midnight belongs to the day it began
   st.timer = null;
   if (min >= 1) { st.focus.push({ d, h: t.h, m: min }); if (h && h.type === 'time') L.setValue(st, h, d, Math.max(0, L.value(st, h, d)) + min, nowMin(d)); }
   if (top() && top().p === 'focus') V.stack.pop();
@@ -475,8 +475,8 @@ function menuSheet(h, d) {
   const u = L.isUnit(h), v = L.value(st, h, d), left = st.settings.rests - L.restsUsed(st, h, d), t = T();
   const it = (a, i, n, s) => `<button data-a="${a}" data-h="${h.id}" data-d="${d}">${ic(i)}<span style="flex:1">${n}${s ? `<small>${s}</small>` : ''}</span></button>`;
   sheet(`<h2>${esc(h.name)}</h2><p class="mute">${d === t ? 'Today' : D3[L.dow(d)] + ' ' + short(d)}${h.cue ? '. ' + esc(h.cue) : ''}</p>
-  ${u ? `<form data-f="setNum" data-h="${h.id}" data-d="${d}" class="f" style="margin-top:14px"><span>${h.unit ? 'How many ' + esc(h.unit) + '?' : 'Amount'}</span><div style="display:flex;gap:8px"><input type="number" inputmode="decimal" min="0" step="any" id="numIn" value="${v > 0 ? v : ''}" placeholder="Target ${h.target}"><button class="btn">Save</button></div></form>` : ''}
-  <div class="menu" style="margin-top:10px">${L.isDone(st, h, d) ? '' : it('mDone', 'check', u ? `Reached ${h.target} ${esc(h.unit)}` : h.type === 'quit' ? 'Stayed off it' : 'Done')}${u || v === L.TINY ? '' : it('mTiny', 'half', 'Small version done', h.tiny ? esc(h.tiny) : 'Keeps the run alive')}${v === L.REST || L.isWeekly(h) ? '' : it('mRest', 'rest', 'Rest day', left > 0 ? plural(left, 'rest day') + ' left this month' : 'None left this month')}${v ? it('mClear', 'x', 'Clear this day') : ''}${it('mNote', 'note', st.notes[d] && st.notes[d][h.id] ? 'Edit note' : 'Add a note', st.notes[d] ? esc(st.notes[d][h.id] || '') : '')}${d === t && h.type !== 'quit' ? it('mTimer', 'play', 'Start a timer') : ''}${it('mOpen', 'open', 'History and plan')}${it('edit', 'edit', 'Edit habit')}${it('del', 'bin', 'Delete habit')}</div>`);
+  ${u ? `<form data-f="setNum" data-h="${h.id}" data-d="${d}" class="f" style="margin-top:14px"><span>${h.unit ? 'How many ' + esc(h.unit) + '?' : 'Amount'}</span><div style="display:flex;gap:8px"><input type="number" inputmode="decimal" min="0" step="any" id="numIn" value="${v > 0 ? v : ''}" placeholder="Target ${L.target(h, d)}"><button class="btn">Save</button></div></form>` : ''}
+  <div class="menu" style="margin-top:10px">${L.isDone(st, h, d) ? '' : it('mDone', 'check', u ? `Reached ${L.target(h, d)} ${esc(h.unit)}` : h.type === 'quit' ? 'Stayed off it' : 'Done')}${u || L.isWeekly(h) || v === L.TINY ? '' : it('mTiny', 'half', 'Small version done', h.tiny ? esc(h.tiny) : 'Keeps the run alive')}${v === L.REST || L.isWeekly(h) ? '' : it('mRest', 'rest', 'Rest day', left > 0 ? plural(left, 'rest day') + ' left this month' : 'None left this month')}${v ? it('mClear', 'x', 'Clear this day') : ''}${it('mNote', 'note', st.notes[d] && st.notes[d][h.id] ? 'Edit note' : 'Add a note', st.notes[d] ? esc(st.notes[d][h.id] || '') : '')}${d === t && h.type !== 'quit' ? it('mTimer', 'play', 'Start a timer') : ''}${it('mOpen', 'open', 'History and plan')}${it('edit', 'edit', 'Edit habit')}${it('del', 'bin', 'Delete habit')}</div>`);
 }
 function arrangeSheet() { const a = active(); sheet(`<h2>Your habits</h2><p class="mute">${a.length ? 'Tap a name to edit it.' : 'Nothing here yet.'}</p><div class="menu" style="margin-top:8px">${a.map((h, k) => `<div class="row c${h.color}" style="padding:4px 0;gap:0"><i style="width:5px;height:30px;border-radius:3px;background:var(--c);margin-right:10px;flex:none"></i><button class="main" style="border:0;gap:0" data-a="edit" data-h="${h.id}"><b style="width:100%">${esc(h.name)}</b>${L.isPaused(h, T()) ? '<span style="width:100%">Paused</span>' : ''}</button><button class="ib" style="width:38px;border:0;justify-content:center" data-a="move" data-h="${h.id}" data-v="-1" aria-label="Move ${esc(h.name)} up" ${k ? '' : 'disabled'}>${ic('up')}</button><button class="ib" style="width:38px;border:0;justify-content:center" data-a="move" data-h="${h.id}" data-v="1" aria-label="Move ${esc(h.name)} down" ${k < a.length - 1 ? '' : 'disabled'}>${ic('down')}</button><button class="ib" style="width:38px;border:0;justify-content:center" data-a="pause" data-h="${h.id}" data-re="1" aria-label="${L.isPaused(h, T()) ? 'Resume' : 'Pause'} ${esc(h.name)}">${ic(L.isPaused(h, T()) ? 'play' : 'rest')}</button><button class="ib" style="width:38px;border:0;justify-content:center;color:var(--bad)" data-a="del" data-h="${h.id}" aria-label="Delete ${esc(h.name)}">${ic('bin')}</button></div>`).join('')}</div><p class="mute small" style="margin-top:8px">The two bars pause a habit without losing its history.</p><div class="btns"><button class="btn" data-a="new">Add habit</button><button class="btn alt" data-a="close">Done</button></div>`); }
 function goalSheet() {
@@ -541,15 +541,17 @@ const S = {
         // GitHub sometimes answers with an older copy for a short while. Never join with one we already moved past.
         const known = this.shas(); if (known.includes(sha) && known[known.length - 1] !== sha && ++this.skips <= 5) { this.soon(); return; } this.skips = 0;
         if (!b && j.size) { const g = await this.api(cfg, '/git/blobs/' + sha); if (!g.ok) { this.err = this.say(g.status); return; } b = (await g.json()).content; }
-        try { remote = L.clean(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob((b || '').replace(/\s/g, '')), c => c.charCodeAt(0))))); } catch (e) { this.err = 'The file in your repo is damaged. Delete daily-grid.json in your repo and this device writes it again.'; return; }
+        try { const raw = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob((b || '').replace(/\s/g, '')), c => c.charCodeAt(0)))); if (raw && raw.v > L.DATA_V) { this.err = 'Another device has a newer Daily Grid. Close and open this app twice to update it.'; return; } remote = L.clean(raw); } catch (e) { this.err = 'The file in your repo is damaged. Delete daily-grid.json in your repo and this device writes it again.'; return; }
       } else if (q.status !== 404) { this.err = this.say(q.status); return; }
       if (this.cfg !== cfg) return;
       let base = null; try { base = L.clean(JSON.parse(LS().getItem(KEY + '-base'))); } catch (e) {}
       if (!base && remote && !L.isBlank(st)) sameNames(st, remote); // first connect with data on both sides: one Gym, not two
-      const next = !remote ? st : !base && L.isBlank(st) ? remote : L.merge(base, st, remote);
+      const next = !remote ? st : L.isBlank(st) ? remote : /* an empty device never empties the repo */ L.merge(base, st, remote);
       if (!L.sameData(next, st)) { next.rev = st.rev + 1; st = next; memo = {}; try { LS().setItem(KEY, JSON.stringify(st)); } catch (e) { this.err = 'This device is out of space. Free some space, then sync again.'; return; } theme(); quietRender(); }
       const text = JSON.stringify(st);
       if (!remote || !L.sameData(st, remote)) {
+        // Look again before every save: the repo may have been made public since.
+        let k; try { k = await this.api(cfg, ''); } catch (e) { return; } if (!k.ok) { this.err = this.say(k.status); return; } if (!(await k.json()).private) { this.err = 'Your repo is public now, so sync stopped. Make it private again on GitHub.'; return; } if (this.cfg !== cfg) return;
         let bin = ''; const u = new TextEncoder().encode(text); for (let i = 0; i < u.length; i += 32768) bin += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
         let w; try { w = await this.api(cfg, F, { method: 'PUT', body: JSON.stringify(Object.assign({ message: 'Daily Grid ' + T(), content: btoa(bin) }, sha ? { sha } : {})) }); } catch (e) { return; }
         if (w.status === 409 || w.status === 422) continue; // the other device saved first: read again and join
@@ -596,7 +598,7 @@ const Safe = {
     this.get('latest').then(s => {
       if (!s) { this.keep(JSON.stringify(st)); return; }
       let c; try { c = L.clean(JSON.parse(s)); } catch (e) { return; }
-      if (lost && L.isBlank(st) && !L.isBlank(c)) { st = c; memo = {}; try { LS().setItem(KEY, s); } catch (e) {} theme(); render(); toast('Your data was missing here, so the spare copy on this device was put back.'); }
+      if (lost && L.isBlank(st) && !L.isBlank(c)) { st = c; memo = {}; try { LS().setItem(KEY, s); } catch (e) {} this.keep(s); theme(); render(); toast('Your data was missing here, so the spare copy on this device was put back.'); }
     });
   }
 };
@@ -618,7 +620,7 @@ const A = {
   tap(e, el) { L.tap(st, H(e.h), e.d, nowMin(e.d)); after(e); },
   gridtap(e) { const h = H(e.h), v = L.value(st, h, e.d); if (L.isUnit(h) && v > 0) return menuSheet(h, e.d); L.toggleFull(st, h, e.d, nowMin(e.d)); after(e); },
   menu: e => menuSheet(H(e.h), e.d),
-  mDone(e) { closeSheet(); L.setValue(st, H(e.h), e.d, L.target(H(e.h)), nowMin(e.d)); after(e); },
+  mDone(e) { closeSheet(); L.setValue(st, H(e.h), e.d, L.target(H(e.h), e.d), nowMin(e.d)); after(e); },
   mTiny(e) { closeSheet(); L.setValue(st, H(e.h), e.d, L.TINY); after(e); },
   mRest(e) { const h = H(e.h); if (L.restsUsed(st, h, e.d) >= st.settings.rests) return toast('No rest days left this month. Pause the habit for a longer break.'); closeSheet(); L.setValue(st, h, e.d, L.REST); after(e); },
   mClear(e) { closeSheet(); L.setValue(st, H(e.h), e.d, 0); commit(); },
@@ -646,11 +648,14 @@ const A = {
     const i = st.habits.findIndex(x => x.id === h.id), old = st.habits[i];
     const plan = s => JSON.stringify([s.kind, s.kind === 'days' ? s.days.slice().sort() : 0, s.kind === 'week' ? s.times : 0, s.kind === 'every' ? s.every : 0]);
     if (old) { h.pauses = old.pauses; h.archived = old.archived; h.created = old.created; h.past = old.past || []; }
-    if (old && plan(old.sched) !== plan(h.sched)) {
-      if (old.created < T()) { const to = T(); h.past = (old.past || []).filter(p => p.to <= to); if (!h.past.some(p => p.to === to)) h.past.push({ to, sched: JSON.parse(JSON.stringify(old.sched)) }); }
-      delete h.sched.anchor; if (h.sched.kind === 'every' && old.created < T()) h.sched.anchor = T();
+    const flip = old && L.isUnit(old) !== L.isUnit(h), sched = old && plan(old.sched) !== plan(h.sched), goal = old && !flip && L.isUnit(h) && old.target !== h.target;
+    if ((sched || goal) && old.created < T()) {
+      const to = T(), own = L.isUnit(old) ? { target: old.target } : {}; h.past = (old.past || []).filter(p => p.to <= to).map(p => Object.assign({}, own, p));
+      if (!h.past.some(p => p.to === to)) h.past.push(Object.assign({ to, sched: JSON.parse(JSON.stringify(old.sched)) }, own));
     }
-    if (old && L.isUnit(old) !== L.isUnit(h)) for (const d in st.log) { const v = st.log[d][h.id]; if (v > 0) { if (L.isUnit(h)) st.log[d][h.id] = v >= 1 ? h.target : L.round2(h.target / 2); else if (v >= old.target) st.log[d][h.id] = 1; else st.log[d][h.id] = L.TINY; } }
+    if (sched) { delete h.sched.anchor; if (h.sched.kind === 'every' && old.created < T()) h.sched.anchor = T(); }
+    if (flip) h.past = h.past.map(p => ({ to: p.to, sched: p.sched }));
+    if (flip) for (const d in st.log) { const v = st.log[d][h.id]; if (v > 0) { if (L.isUnit(h)) st.log[d][h.id] = v >= 1 ? h.target : L.round2(h.target / 2); else if (v >= L.target(old, d)) st.log[d][h.id] = 1; else st.log[d][h.id] = L.TINY; } }
     if (i < 0) st.habits.push(h); else st.habits[i] = h;
     V.draft = null; V.stack.pop(); commit(); toast(i < 0 ? 'Habit added' : 'Changes saved'); if (N && h.remind.length && !info.notif) N.askNotif();
   },
